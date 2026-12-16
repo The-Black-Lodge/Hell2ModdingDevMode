@@ -42,9 +42,20 @@ If a project cannot load, the log has a line `Local mod not loaded (<path>): <ca
 
 Search the log (`LogOutput.log`) for `Dev mode:` to see what loaded.
 
+## Data folders
+
+The loader chooses the data folder of each local mod one time, when the game starts:
+
+1. The project has a `[[build.copy]]` entry with target `./plugins_data`: the mod uses that source folder in your project. Files that the mod writes into its data folder go into your project.
+2. No installed mod has the same mod ID: the mod uses `plugins_data/<mod ID>`, the same as an installed mod.
+3. The local mod replaces an installed mod: the mod uses `ReturnOfModding/dev_data/<mod ID>`. At the first start, the loader copies the data of the installed mod into it. After that, the loader never changes it, so your local mod keeps its own state and the installed data stays as it was. To start again from the installed data, delete the `dev_data/<mod ID>` folder.
+
+`_PLUGIN.plugins_data_mod_folder_path` and `_PLUGIN.sjson_data_path` give the chosen folder. The startup scans (packages, maps, movies, voice banks, SJSON files) read it too. After you add or rename one of these files, start the game again.
+
+The log line `Dev mode: data folder of the local mod ...` tells which folder each mod uses.
+
 ## Not supported yet
 
 - **Lovely patches.** The lovely patches of a local mod do not apply. If a local mod replaces an installed mod, the lovely patches of the installed mod still apply.
-- **Data folders.** A local mod uses `plugins_data/<mod ID>`. A local mod that replaces an installed mod uses the data of the installed mod. A `./plugins_data` entry in `thunderstore.toml` is not used.
-- **Startup data scans.** Packages, maps, movies, banks, and SJSON files load only from `plugins_data`, as before.
-- **Overlay.** There is no DEV MODE menu or `[local]` tag yet. Use the log.
+- **Hand-built data paths.** A mod that builds its data path from `rom.paths.plugins_data()` instead of `_PLUGIN.plugins_data_mod_folder_path` still gets `plugins_data/<mod ID>`.
+- **Write warning.** The loader does not warn when a mod writes into a project folder.

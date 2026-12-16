@@ -34,9 +34,14 @@ namespace big::dev_mode
 		text_if_set("Project folder: %s", u8(mod.root));
 		text_if_set("Scripts folder: %s", u8(mod.scripts_dir));
 
-		// Dev mode does not support separate data folders yet: the mod uses plugins_data/<guid>.
-		const auto data_folder = g_file_manager.get_project_folder("plugins_data").get_path() / mod.guid;
-		text_if_set("Data folder: %s", u8(data_folder));
+		if (mod.data_folder.empty())
+		{
+			text_if_set("Data folder: %s (default)", u8(g_file_manager.get_project_folder("plugins_data").get_path() / mod.guid));
+		}
+		else
+		{
+			text_if_set("Data folder: %s", u8(mod.data_folder));
+		}
 
 		for (const auto& dir : mod.lovely_dirs)
 		{

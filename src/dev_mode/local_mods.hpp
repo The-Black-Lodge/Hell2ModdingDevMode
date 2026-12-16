@@ -38,6 +38,9 @@ namespace big::dev_mode
 		std::vector<copy_entry> copy_entries;
 		std::vector<std::filesystem::path> lovely_dirs; // folders that hold lovely.toml or lovely/
 		module_info info;                               // in-memory manifest, shaped like an installed mod
+
+		// The data folder that this session uses (see dev_data.hpp). Empty means the default plugins_data/<guid>.
+		std::filesystem::path data_folder;
 	};
 
 	// Result of reading one project folder: a mod, or the cause why it is skipped.
@@ -87,8 +90,18 @@ namespace big::dev_mode
 	// False if the path does not exist.
 	bool is_link(const std::filesystem::path& path);
 
-	// UTF-8 text of a path, for the log.
+	// A folder (or file) that exists and is not a link.
+	bool is_real_dir(const std::filesystem::path& path);
+	bool is_real_file(const std::filesystem::path& path);
+
+	// The installed mod folder directly under plugins/ for a mod ID (ASCII case-insensitive), if any.
+	std::optional<std::filesystem::path> installed_mod_folder(const std::filesystem::path& plugins_folder, const std::string& guid);
+
+	bool iequals_ascii(std::string_view a, std::string_view b);
+
+	// UTF-8 text of a path, for the log, and back.
 	std::string u8(const std::filesystem::path& path);
+	std::filesystem::path path_from_u8(const std::string& text);
 
 	// ---- Session state ----
 
@@ -106,6 +119,17 @@ namespace big::dev_mode
 
 	// The session local mod with this mod ID, or nullptr.
 	const local_mod* find_local_mod(const std::string& guid);
+
+	// The data folder of a local mod for this session, or empty for the default plugins_data/<guid>.
+	// Also empty for installed mods.
+	std::filesystem::path data_folder_for(const std::string& guid);
+
+	// The non-default data folders of the local mods, in scan order. The startup scans read them.
+	std::vector<std::filesystem::path> local_data_folders();
+
+	// True for plugins_data/<name> when a local mod with that mod ID has its own data folder.
+	// The startup scans skip it, so the data of the installed copy does not load.
+	bool skip_installed_data_folder(const std::filesystem::path& folder);
 
 	// The installed version that the local mod replaces, or empty.
 	std::string replaced_version(const std::string& guid);
