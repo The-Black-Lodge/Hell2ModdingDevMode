@@ -1,6 +1,7 @@
 #include "dev_mode/local_mods.hpp"
 
 #include "dev_mode/dev_data.hpp"
+#include "dev_mode/file_guard.hpp"
 #include "dev_mode/lovely.hpp"
 
 #include <config/config.hpp>
@@ -674,6 +675,8 @@ namespace big::dev_mode
 			mod.data_folder = choose_data_folder(mod, plugins_folder, plugins_data_folder, dev_data_root);
 		}
 		warn_stale_dev_data(dev_data_root, g_session_local_mods);
+
+		init_file_guards();
 	}
 
 	bool enabled()
