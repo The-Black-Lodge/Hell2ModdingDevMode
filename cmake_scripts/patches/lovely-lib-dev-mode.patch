@@ -1,0 +1,391 @@
+diff --git a/crates/lovely-lib/src/lib.rs b/crates/lovely-lib/src/lib.rs
+index 93fcf0b..1505b8b 100644
+--- a/crates/lovely-lib/src/lib.rs
++++ b/crates/lovely-lib/src/lib.rs
+@@ -58,12 +58,45 @@ unsafe fn ptr_to_path(ptr: *const u8) -> &'static Path {
+ 
+ static mut LOG_GUARD: Option<tracing_appender::non_blocking::WorkerGuard> = None;
+ 
++// Hell2Modding dev mode: the init can run more than one time (patch table rebuild),
++// so the logger starts only on the first init.
++static FIRST_INIT: std::sync::Once = std::sync::Once::new();
++
++/// True if the path is a symbolic link, a junction, or another reparse point.
++fn is_link(path: &Path) -> bool {
++    match fs::symlink_metadata(path) {
++        Ok(meta) => {
++            if meta.file_type().is_symlink() {
++                return true;
++            }
++            #[cfg(windows)]
++            {
++                use std::os::windows::fs::MetadataExt;
++                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
++                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
++                    return true;
++                }
++            }
++            false
++        }
++        Err(_) => false,
++    }
++}
++
+ pub fn log_init(log_file_path: &PathBuf) {
++    if is_link(log_file_path) {
++        // Do not write through a link.
++        return;
++    }
++
+     if log_file_path.is_file() {
+         std::fs::remove_file(log_file_path).ok();
+     }
+ 
+-    let file = std::fs::File::create(&log_file_path).expect("Failed to create log file");
++    let file = match std::fs::File::create(&log_file_path) {
++        Ok(f) => f,
++        Err(_) => return,
++    };
+     let (non_blocking, guard) = tracing_appender::non_blocking(file);
+ 
+     unsafe { LOG_GUARD = Some(guard) };
+@@ -76,44 +109,48 @@ pub fn log_init(log_file_path: &PathBuf) {
+         .with_line_number(true)
+         .with_ansi(false);
+ 
+-    tracing_subscriber::registry().with(file_layer).init();
++    // try_init: a second subscriber must not panic across the C boundary.
++    let _ = tracing_subscriber::registry().with(file_layer).try_init();
+ }
+ 
+-#[no_mangle]
+-pub unsafe extern "C" fn lovely_init(dir_ptr: *const u8) -> i32 {
+-    if dir_ptr.is_null() {
+-        return PatchTableLoadResult::BadDirEntry as i32;
++unsafe fn ptr_list_to_strings(ptr: *const *const u8, len: usize) -> Vec<String> {
++    if ptr.is_null() || len == 0 {
++        return Vec::new();
+     }
++    slice::from_raw_parts(ptr, len)
++        .iter()
++        .filter(|p| !p.is_null())
++        .filter_map(|p| CStr::from_ptr(*p as _).to_str().ok().map(String::from))
++        .collect()
++}
+ 
+-    let dir = ptr_to_path(dir_ptr);
+-
+-    log_init(
+-        &dir.parent()
+-            .expect("Failed to get parent plugins dir")
+-            .join("lovely.log"),
+-    );
+-
+-    info!("lovely lib initializing, mod dir: {:?}", dir);
+-
+-    {
+-        let patch_dump_folder = dir.parent().unwrap().join("lovely_dump");
+-
+-        if patch_dump_folder.is_dir() {
+-            if let Err(err) = fs::remove_dir_all(&patch_dump_folder) {
+-                error!(
+-                    "Failed to remove patch dump directory {:?}: {}",
+-                    patch_dump_folder, err
+-                );
+-            }
+-        } else if patch_dump_folder.is_file() {
+-            if let Err(err) = fs::remove_file(&patch_dump_folder) {
+-                error!(
+-                    "Failed to remove patch dump file (should be a directory in the first place) {:?}: {}",
+-                    patch_dump_folder, err
+-                );
+-            }
++/// Deletes and makes again the lovely_dump folder next to the plugins folder.
++/// It never deletes or writes through a link.
++fn reset_dump_folder(dir: &Path) {
++    let patch_dump_folder = dir.parent().unwrap().join("lovely_dump");
++
++    if is_link(&patch_dump_folder) {
++        error!(
++            "The patch dump path {:?} is a link. lovely does not delete or write through it.",
++            patch_dump_folder
++        );
++    } else if patch_dump_folder.is_dir() {
++        if let Err(err) = fs::remove_dir_all(&patch_dump_folder) {
++            error!(
++                "Failed to remove patch dump directory {:?}: {}",
++                patch_dump_folder, err
++            );
+         }
++    } else if patch_dump_folder.is_file() {
++        if let Err(err) = fs::remove_file(&patch_dump_folder) {
++            error!(
++                "Failed to remove patch dump file (should be a directory in the first place) {:?}: {}",
++                patch_dump_folder, err
++            );
++        }
++    }
+ 
++    if !is_link(&patch_dump_folder) {
+         if let Err(err) = fs::create_dir_all(&patch_dump_folder) {
+             error!(
+                 "Failed to create patch dump folder {:?}: {}",
+@@ -121,13 +158,74 @@ pub unsafe extern "C" fn lovely_init(dir_ptr: *const u8) -> i32 {
+             );
+         }
+     }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn lovely_init(dir_ptr: *const u8) -> i32 {
++    lovely_init_with_local_mods(dir_ptr, std::ptr::null(), 0, std::ptr::null(), 0)
++}
+ 
+-    match PatchTable::load(&dir) {
++/// Hell2Modding dev mode.
++/// - `dir_ptr`: the installed plugins folder, as for lovely_init.
++/// - `local_dirs`: folders that hold lovely.toml or lovely/, in load order. They load after the
++///   installed mods; at the same priority, their patches apply after the installed patches.
++///   A folder that fails is logged and skipped. A folder in the list two times loads one time.
++/// - `skip_names`: folder names under the plugins folder to skip (ASCII case-insensitive),
++///   for installed mods that a local mod replaces.
++/// Can run more than one time: each call replaces the full patch table.
++#[no_mangle]
++pub unsafe extern "C" fn lovely_init_with_local_mods(
++    dir_ptr: *const u8,
++    local_dirs: *const *const u8,
++    local_dirs_len: usize,
++    skip_names: *const *const u8,
++    skip_names_len: usize,
++) -> i32 {
++    if dir_ptr.is_null() {
++        return PatchTableLoadResult::BadDirEntry as i32;
++    }
++
++    let dir = ptr_to_path(dir_ptr);
++    let local_dirs: Vec<PathBuf> = ptr_list_to_strings(local_dirs, local_dirs_len)
++        .into_iter()
++        .map(PathBuf::from)
++        .collect();
++    let skip_names = ptr_list_to_strings(skip_names, skip_names_len);
++
++    let mut first_init = false;
++    FIRST_INIT.call_once(|| {
++        first_init = true;
++        log_init(
++            &dir.parent()
++                .expect("Failed to get parent plugins dir")
++                .join("lovely.log"),
++        );
++    });
++
++    info!(
++        "lovely lib initializing, mod dir: {:?}, {} local mod folder(s), {} skipped installed folder(s)",
++        dir,
++        local_dirs.len(),
++        skip_names.len()
++    );
++
++    match PatchTable::load(&dir, &skip_names, &local_dirs) {
+         Ok(table) => {
+-            PATCH_TABLE = table;
++            // The write lock waits for lovely_apply_buffer_patches calls on other threads,
++            // which hold the read lock until they write their dump file.
++            let mut guard = PATCH_TABLE.write().unwrap_or_else(|e| e.into_inner());
++            // A dump file is written only if it does not exist, so clear the dump on each
++            // init. Then the dump shows the patches of the current table.
++            reset_dump_folder(&dir);
++            *guard = table;
+             PatchTableLoadResult::Ok as i32
+         }
+-        Err(e) => e as i32,
++        Err(e) => {
++            if first_init {
++                reset_dump_folder(&dir);
++            }
++            e as i32
++        }
+     }
+ }
+ 
+@@ -199,7 +297,10 @@ pub unsafe extern "C" fn lovely_apply_buffer_patches(
+     };
+ 
+     // Apply patches onto this buffer
+-    let patched: String = PATCH_TABLE.apply_patches(&name, buf_str);
++    // Hell2Modding dev mode: keep the read lock until the dump file is written, so a
++    // patch table rebuild cannot clear the dump between the apply and the write.
++    let table = PATCH_TABLE.read().unwrap_or_else(|e| e.into_inner());
++    let patched: String = table.apply_patches(&name, buf_str);
+ 
+     if patched.as_bytes() == buf_slice {
+         result.as_mut().unwrap().status =
+@@ -276,10 +377,12 @@ pub unsafe extern "C" fn lovely_apply_buffer_patches(
+     result
+ }
+ 
+-static mut PATCH_TABLE: PatchTable = PatchTable {
++// Hell2Modding dev mode: a RwLock, not a static mut. A rebuild (write) on the game thread and a
++// script load (read) on a game worker thread can happen at the same time.
++static PATCH_TABLE: std::sync::RwLock<PatchTable> = std::sync::RwLock::new(PatchTable {
+     patches: Vec::new(),
+     vars: None,
+-};
++});
+ 
+ #[repr(i32)]
+ pub enum PatchTableLoadResult {
+@@ -314,13 +417,37 @@ impl PatchTable {
+     /// within each subdirectory that matches either:
+     /// - MOD_DIR/lovely.toml
+     /// - MOD_DIR/lovely/*.toml
+-    fn load(mod_dir: &Path) -> Result<PatchTable, PatchTableLoadResult> {
++    ///
++    /// Hell2Modding dev mode: skips the subdirectories named in `skip_names` (ASCII
++    /// case-insensitive), then loads each folder of `local_dirs` the same way, after the
++    /// installed mods. A local folder that cannot be read is logged and skipped.
++    fn load(
++        mod_dir: &Path,
++        skip_names: &[String],
++        local_dirs: &[PathBuf],
++    ) -> Result<PatchTable, PatchTableLoadResult> {
+         fn filename_cmp(first: &Path, second: &Path) -> Ordering {
+             let first = first.file_name().unwrap().to_string_lossy().to_lowercase();
+             let second = second.file_name().unwrap().to_string_lossy().to_lowercase();
+             first.cmp(&second)
+         }
+ 
++        fn toml_files_in(lovely_dir: &Path) -> std::io::Result<Vec<PathBuf>> {
++            let mut subfiles: Vec<PathBuf> = fs::read_dir(lovely_dir)?
++                .filter_map(|entry| entry.ok())
++                .map(|de| de.path())
++                .filter(|p| p.is_file())
++                .filter(|p| {
++                    p.extension()
++                        .and_then(|ext| ext.to_str())
++                        .map(|s| s == "toml")
++                        .unwrap_or(false)
++                })
++                .collect();
++            subfiles.sort_by(|a, b| filename_cmp(a, b));
++            Ok(subfiles)
++        }
++
+         let mut mod_dirs_vec: Vec<PathBuf> = Vec::new();
+         let read_dir = fs::read_dir(mod_dir).map_err(|_| PatchTableLoadResult::CannotReadModDir)?;
+ 
+@@ -333,7 +460,13 @@ impl PatchTable {
+             }
+ 
+             match path.file_name() {
+-                Some(_) => {}
++                Some(name) => {
++                    let name = name.to_string_lossy();
++                    if skip_names.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
++                        info!("Skipping the installed mod folder {path:?}: a local mod replaces it");
++                        continue;
++                    }
++                }
+                 None => return Err(PatchTableLoadResult::BadDirEntry),
+             };
+ 
+@@ -349,33 +482,51 @@ impl PatchTable {
+ 
+         let mod_dirs = mod_dirs_vec.into_iter();
+ 
+-        let mut patch_files: Vec<PathBuf> = Vec::new();
++        // (patch file, is from a local folder)
++        let mut patch_files: Vec<(PathBuf, bool)> = Vec::new();
+ 
+         for dir in mod_dirs {
+             let lovely_toml = dir.join("lovely.toml");
+             if lovely_toml.is_file() {
+-                patch_files.push(lovely_toml);
++                patch_files.push((lovely_toml, false));
+             }
+ 
+             let lovely_dir = dir.join("lovely");
+             if lovely_dir.is_dir() {
+-                let rd = fs::read_dir(&lovely_dir)
++                let subfiles = toml_files_in(&lovely_dir)
+                     .map_err(|_| PatchTableLoadResult::CannotReadLovelyDir)?;
++                patch_files.extend(subfiles.into_iter().map(|p| (p, false)));
++            }
++        }
+ 
+-                let mut subfiles: Vec<PathBuf> = rd
+-                    .filter_map(|entry| entry.ok())
+-                    .map(|de| de.path())
+-                    .filter(|p| p.is_file())
+-                    .filter(|p| {
+-                        p.extension()
+-                            .and_then(|ext| ext.to_str())
+-                            .map(|s| s == "toml")
+-                            .unwrap_or(false)
+-                    })
+-                    .collect();
+-
+-                subfiles.sort_by(|a, b| filename_cmp(a, b));
+-                patch_files.extend(subfiles);
++        // Hell2Modding dev mode: local mod folders, after the installed mods.
++        let mut seen_local_dirs: HashSet<String> = HashSet::new();
++        for dir in local_dirs {
++            let key = dir.to_string_lossy().replace('\\', "/").to_lowercase();
++            if !seen_local_dirs.insert(key) {
++                continue;
++            }
++
++            if !dir.is_dir() {
++                error!("Local mod folder {dir:?} is not a folder; skipping it");
++                continue;
++            }
++
++            if dir.join(".lovelyignore").is_file() {
++                continue;
++            }
++
++            let lovely_toml = dir.join("lovely.toml");
++            if lovely_toml.is_file() {
++                patch_files.push((lovely_toml, true));
++            }
++
++            let lovely_dir = dir.join("lovely");
++            if lovely_dir.is_dir() {
++                match toml_files_in(&lovely_dir) {
++                    Ok(subfiles) => patch_files.extend(subfiles.into_iter().map(|p| (p, true))),
++                    Err(err) => error!("Cannot read the local lovely folder {lovely_dir:?}: {err}; skipping it"),
++                }
+             }
+         }
+ 
+@@ -384,10 +535,15 @@ impl PatchTable {
+         let mut var_table: HashMap<String, String> = HashMap::new();
+ 
+         // Load n > 0 patch files from the patch directory, collecting them for later processing.
+-        for patch_file_path in patch_files {
+-            let mod_relative_path = match patch_file_path.strip_prefix(mod_dir) {
+-                Ok(p) => p,
+-                Err(_) => return Err(PatchTableLoadResult::StripPrefixFailed),
++        for (patch_file_path, is_local) in patch_files {
++            // Local patch files are not below mod_dir: show their full path.
++            let mod_relative_path = if is_local {
++                patch_file_path.as_path()
++            } else {
++                match patch_file_path.strip_prefix(mod_dir) {
++                    Ok(p) => p,
++                    Err(_) => return Err(PatchTableLoadResult::StripPrefixFailed),
++                }
+             };
+ 
+             let patch_dir = match patch_file_path.parent() {
+@@ -406,6 +562,10 @@ impl PatchTable {
+ 
+             let str = match fs::read_to_string(&patch_file_path) {
+                 Ok(s) => s,
++                Err(err) if is_local => {
++                    error!("Cannot read the local patch file {patch_file_path:?}: {err}; skipping it");
++                    continue;
++                }
+                 Err(_) => return Err(PatchTableLoadResult::FileReadFailed),
+             };
+ 

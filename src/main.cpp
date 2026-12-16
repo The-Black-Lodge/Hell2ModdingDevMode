@@ -3,6 +3,7 @@
 #include "config/config.hpp"
 #include "dev_mode/dev_data.hpp"
 #include "dev_mode/local_mods.hpp"
+#include "dev_mode/lovely.hpp"
 #include "discord/discord_presence.hpp"
 #include "dll_proxy/dll_proxy.hpp"
 #include "gui/gui.hpp"
@@ -3527,8 +3528,9 @@ extern "C" __declspec(dllexport) void my_main()
 		sjson_overlay::scan_all_plugin_content_directories(g_file_manager.get_project_folder("plugins_data").get_path());
 	}
 
-	const auto res = lovely_init((const char *)g_file_manager.get_project_folder("plugins").get_path().u8string().c_str());
-	LOG(INFO) << "lovely_init returned " << (int32_t)res;
+	// Dev mode: also gives lovely-lib the lovely folders of local mods, and skips the installed
+	// mods that they replace. With dev mode off, the same as lovely_init(plugins).
+	big::dev_mode::init_lovely_table();
 
 #ifdef FINAL
 	LOG(INFO) << "This is a final build";

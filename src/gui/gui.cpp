@@ -2,6 +2,7 @@
 
 #include "dev_mode/dev_mode_overlay.hpp"
 #include "dev_mode/local_mods.hpp"
+#include "dev_mode/lovely.hpp"
 #include "gui/renderer.hpp"
 #include "hooks/hooking.hpp"
 #include "lua/bindings/imgui_window.hpp"
@@ -208,6 +209,10 @@ namespace big
 		{
 			return;
 		}
+
+		// Dev mode: rebuild the lovely patch table if a local mod's lovely files changed.
+		// Before the reload queue, so a mod that reloads in this frame sees the new table.
+		dev_mode::rebuild_lovely_if_requested();
 
 		g_lua_manager->process_file_watcher_queue();
 

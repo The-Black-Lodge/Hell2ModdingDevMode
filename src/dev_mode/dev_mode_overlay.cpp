@@ -45,7 +45,7 @@ namespace big::dev_mode
 
 		for (const auto& dir : mod.lovely_dirs)
 		{
-			text_if_set("Lovely folder (not applied yet): %s", u8(dir));
+			text_if_set("Lovely folder: %s", u8(dir));
 		}
 
 		text_if_set("Replaces installed version %s", replaced_version(mod.guid));
@@ -242,7 +242,14 @@ namespace big::dev_mode
 			ImGui::Text("Last reload: %s %s", current.last_reload_guid.c_str(), current.last_reload_time.c_str());
 		}
 
-		ImGui::TextUnformatted("Lovely patches of local mods: not supported yet");
+		if (current.last_rebuild_time.empty())
+		{
+			ImGui::TextUnformatted("Last patch rebuild: none");
+		}
+		else
+		{
+			ImGui::Text("Last patch rebuild: %s", current.last_rebuild_time.c_str());
+		}
 
 		if (current.watch_problems.empty())
 		{
