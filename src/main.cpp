@@ -1,6 +1,7 @@
 #include "asi_loader/asi_loader.hpp"
 #include "capstone/capstone.h"
 #include "config/config.hpp"
+#include "dev_mode/local_mods.hpp"
 #include "discord/discord_presence.hpp"
 #include "dll_proxy/dll_proxy.hpp"
 #include "gui/gui.hpp"
@@ -3230,6 +3231,8 @@ extern "C" __declspec(dllexport) void my_main()
 	paths::init_dump_file_path();
 
 	big::config::init_general();
+
+	big::dev_mode::init();
 
 	// Raise the static vertex + index pool sizes.  Mods that add extra
 	// character mesh entries blow through the default budgets, causing

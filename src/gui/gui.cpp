@@ -1,5 +1,7 @@
 #include "gui.hpp"
 
+#include "dev_mode/dev_mode_overlay.hpp"
+#include "dev_mode/local_mods.hpp"
 #include "gui/renderer.hpp"
 #include "hooks/hooking.hpp"
 #include "lua/bindings/imgui_window.hpp"
@@ -284,7 +286,14 @@ namespace big
 
 				if (ImGui::BeginMenu("Mods"))
 				{
-					g_lua_manager->draw_menu_bar_callbacks();
+					if (dev_mode::enabled() || !dev_mode::session_local_mods().empty())
+					{
+						dev_mode::draw_mods_menu();
+					}
+					else
+					{
+						g_lua_manager->draw_menu_bar_callbacks();
+					}
 
 					ImGui::EndMenu();
 				}
@@ -446,6 +455,8 @@ namespace big
 
 					ImGui::EndMenu();
 				}
+
+				dev_mode::draw_dev_mode_menu();
 
 				ImGui::EndMainMenuBar();
 			}
