@@ -1,5 +1,8 @@
 #include "gui.hpp"
 
+#include "dev_mode/dev_mode_overlay.hpp"
+#include "dev_mode/local_mods.hpp"
+#include "dev_mode/lovely.hpp"
 #include "gui/renderer.hpp"
 #include "hooks/hooking.hpp"
 #include "lua/bindings/imgui_window.hpp"
@@ -207,6 +210,10 @@ namespace big
 			return;
 		}
 
+		// Dev mode: rebuild the lovely patch table if a local mod's lovely files changed.
+		// Before the reload queue, so a mod that reloads in this frame sees the new table.
+		dev_mode::rebuild_lovely_if_requested();
+
 		g_lua_manager->process_file_watcher_queue();
 
 		push_theme_colors();
@@ -284,7 +291,14 @@ namespace big
 
 				if (ImGui::BeginMenu("Mods"))
 				{
-					g_lua_manager->draw_menu_bar_callbacks();
+					if (dev_mode::enabled() || !dev_mode::session_local_mods().empty())
+					{
+						dev_mode::draw_mods_menu();
+					}
+					else
+					{
+						g_lua_manager->draw_menu_bar_callbacks();
+					}
 
 					ImGui::EndMenu();
 				}
@@ -446,6 +460,8 @@ namespace big
 
 					ImGui::EndMenu();
 				}
+
+				dev_mode::draw_dev_mode_menu();
 
 				ImGui::EndMainMenuBar();
 			}

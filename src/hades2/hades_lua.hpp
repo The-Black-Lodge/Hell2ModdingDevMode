@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dev_mode/lua_manager_dev_mode.hpp" // must come before init<lua_module_ext>() below
 #include "discord/discord_presence.hpp"
 #include "hooks/hooking.hpp"
 #include "lua_extensions/lua_manager_extension.hpp"

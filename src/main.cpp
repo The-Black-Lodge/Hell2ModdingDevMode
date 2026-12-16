@@ -1,6 +1,9 @@
 #include "asi_loader/asi_loader.hpp"
 #include "capstone/capstone.h"
 #include "config/config.hpp"
+#include "dev_mode/dev_data.hpp"
+#include "dev_mode/local_mods.hpp"
+#include "dev_mode/lovely.hpp"
 #include "discord/discord_presence.hpp"
 #include "dll_proxy/dll_proxy.hpp"
 #include "gui/gui.hpp"
@@ -3231,6 +3234,8 @@ extern "C" __declspec(dllexport) void my_main()
 
 	big::config::init_general();
 
+	big::dev_mode::init();
+
 	// Raise the static vertex + index pool sizes.  Mods that add extra
 	// character mesh entries blow through the default budgets, causing
 	// RequestBufferUpdate to fail on later-loaded meshes (weapons,
@@ -3331,72 +3336,106 @@ extern "C" __declspec(dllexport) void my_main()
 	auto scan_path = g_file_manager.get_project_folder("plugins_data").get_path();
 	try
 	{
-		for (const auto& entry : std::filesystem::recursive_directory_iterator(scan_path, std::filesystem::directory_options::follow_directory_symlink))
+		// Dev mode: scan_root scans one data root. The installed scan (plugins_data) skips the
+		// folders of replaced mods that have their own data folder; the local data folders follow
+		// after it and do not follow links. With dev mode off, only the installed scan runs, as before.
+		const auto scan_root = [&](const std::filesystem::path root, bool is_local_data_folder)
 		{
-			scan_path = entry.path();
-			// Registering a file the engine already has replaces the vanilla one, since the redirect matches on filename.
-			if (std::filesystem::path vanilla_path;
-			    sjson_overlay::replaces_vanilla_file((char*)entry.path().u8string().c_str(), vanilla_path))
+			const auto options = is_local_data_folder ? std::filesystem::directory_options::none : std::filesystem::directory_options::follow_directory_symlink;
+			for (auto it = std::filesystem::recursive_directory_iterator(root, options); it != std::filesystem::recursive_directory_iterator(); ++it)
 			{
-				LOG(ERROR) << "File '" << (char*)entry.path().u8string().c_str() << "' has the same name as the vanilla file '"
-				           << (char*)vanilla_path.u8string().c_str()
-				           << "' and would replace it when loaded. Skipping it to keep the vanilla content intact. "
-				           << "Give the file a unique name, ideally including your AuthorName-ModName.";
-				continue;
-			}
+				const auto& entry = *it;
+				scan_path = entry.path();
 
-			if (entry.path().extension() == ".pkg" || entry.path().extension() == ".pkg_manifest")
-			{
-				auto package_filename = std::string((char *)entry.path().filename().u8string().c_str());
-				auto parent_dir       = std::string((char *)entry.path().parent_path().filename().u8string().c_str());
-				auto full_path        = std::string((char *)entry.path().u8string().c_str());
-
-				additional_package_files[package_filename].add(parent_dir, full_path);
-
-				LOG(INFO) << "Adding to package files: " << full_path;
-			}
-			else if (ends_with((char *)entry.path().u8string().c_str(), ".gpk"))
-			{
-				additional_granny_files.emplace((char *)entry.path().filename().u8string().c_str(),
-				                                (char *)entry.path().u8string().c_str());
-
-				LOG(INFO) << "Adding to granny files: " << (char *)entry.path().u8string().c_str();
-			}
-			else if (entry.path().extension() == ".map_text" || entry.path().extension() == ".thing_bin")
-			{
-				additional_map_files.emplace((char *)entry.path().filename().u8string().c_str(),
-				                             (char *)entry.path().u8string().c_str());
-
-				LOG(INFO) << "Adding to map files: " << (char *)entry.path().u8string().c_str();
-			}
-			else if (entry.path().extension() == ".fsb")
-			{
-				const auto stem = std::string((char*)entry.path().stem().u8string().c_str());
-				if (!validate_vo_bank_name(stem))
+				if (is_local_data_folder && big::dev_mode::is_link(entry.path()))
 				{
-					LOG(WARNING) << "Custom voice banks may only have the first letter capitalized, "
-					                "except when containing \"Field\" or \"Keepsake\" which must always be capitalized. "
-					                "Otherwise the engine will not be able to resolve your cues. "
-					                "The voice bank that failed validation and will not be added: \"" << stem << "\"";
+					it.disable_recursion_pending();
+					continue;
 				}
-				else
-				{
-					additional_vo_files.fsb_files.emplace((char *)entry.path().filename().u8string().c_str(),
-					                                      (char *)entry.path().u8string().c_str());
 
-					LOG(INFO) << "Adding to VO files: " << (char *)entry.path().u8string().c_str();
+				if (!is_local_data_folder && it.depth() == 0 && big::dev_mode::skip_installed_data_folder(entry.path()))
+				{
+					LOG(INFO) << "Dev mode: the startup scan skips " << big::dev_mode::u8(entry.path())
+					          << ", because the local mod with this mod ID has its own data folder.";
+					it.disable_recursion_pending();
+					continue;
+				}
+
+				// Registering a file the engine already has replaces the vanilla one, since the redirect matches on filename.
+				if (std::filesystem::path vanilla_path;
+				    sjson_overlay::replaces_vanilla_file((char*)entry.path().u8string().c_str(), vanilla_path))
+				{
+					LOG(ERROR) << "File '" << (char*)entry.path().u8string().c_str() << "' has the same name as the vanilla file '"
+					           << (char*)vanilla_path.u8string().c_str()
+					           << "' and would replace it when loaded. Skipping it to keep the vanilla content intact. "
+					           << "Give the file a unique name, ideally including your AuthorName-ModName.";
+					continue;
+				}
+
+				if (entry.path().extension() == ".pkg" || entry.path().extension() == ".pkg_manifest")
+				{
+					auto package_filename = std::string((char *)entry.path().filename().u8string().c_str());
+					auto parent_dir       = std::string((char *)entry.path().parent_path().filename().u8string().c_str());
+					auto full_path        = std::string((char *)entry.path().u8string().c_str());
+
+					additional_package_files[package_filename].add(parent_dir, full_path);
+
+					LOG(INFO) << "Adding to package files: " << full_path;
+				}
+				else if (ends_with((char *)entry.path().u8string().c_str(), ".gpk"))
+				{
+					additional_granny_files.emplace((char *)entry.path().filename().u8string().c_str(),
+					                                (char *)entry.path().u8string().c_str());
+
+					LOG(INFO) << "Adding to granny files: " << (char *)entry.path().u8string().c_str();
+				}
+				else if (entry.path().extension() == ".map_text" || entry.path().extension() == ".thing_bin")
+				{
+					additional_map_files.emplace((char *)entry.path().filename().u8string().c_str(),
+					                             (char *)entry.path().u8string().c_str());
+
+					LOG(INFO) << "Adding to map files: " << (char *)entry.path().u8string().c_str();
+				}
+				else if (entry.path().extension() == ".fsb")
+				{
+					const auto stem = std::string((char*)entry.path().stem().u8string().c_str());
+					if (!validate_vo_bank_name(stem))
+					{
+						LOG(WARNING) << "Custom voice banks may only have the first letter capitalized, "
+						                "except when containing \"Field\" or \"Keepsake\" which must always be capitalized. "
+						                "Otherwise the engine will not be able to resolve your cues. "
+						                "The voice bank that failed validation and will not be added: \"" << stem << "\"";
+					}
+					else
+					{
+						additional_vo_files.fsb_files.emplace((char *)entry.path().filename().u8string().c_str(),
+						                                      (char *)entry.path().u8string().c_str());
+
+						LOG(INFO) << "Adding to VO files: " << (char *)entry.path().u8string().c_str();
+					}
+				}
+				else if (entry.path().extension() == ".bik" || entry.path().extension() == ".bik_atlas")
+				{
+					auto bik_filename = std::string((char *)entry.path().filename().u8string().c_str());
+					auto parent_dir   = std::string((char *)entry.path().parent_path().filename().u8string().c_str());
+					auto full_path    = std::string((char *)entry.path().u8string().c_str());
+
+					auto& bik = additional_bik_files[bik_filename];
+					bik.add(parent_dir, full_path);
+
+					LOG(INFO) << "Adding to bik files: " << full_path;
 				}
 			}
-			else if (entry.path().extension() == ".bik" || entry.path().extension() == ".bik_atlas")
+		};
+
+		scan_root(scan_path, false);
+
+		for (const auto& folder : big::dev_mode::local_data_folders())
+		{
+			if (big::dev_mode::is_real_dir(folder))
 			{
-				auto bik_filename = std::string((char *)entry.path().filename().u8string().c_str());
-				auto parent_dir   = std::string((char *)entry.path().parent_path().filename().u8string().c_str());
-				auto full_path    = std::string((char *)entry.path().u8string().c_str());
-
-				auto& bik = additional_bik_files[bik_filename];
-				bik.add(parent_dir, full_path);
-
-				LOG(INFO) << "Adding to bik files: " << full_path;
+				LOG(INFO) << "Dev mode: scanning the data folder " << big::dev_mode::u8(folder);
+				scan_root(folder, true);
 			}
 		}
 	}
@@ -3480,10 +3519,18 @@ extern "C" __declspec(dllexport) void my_main()
 	validate_file_pairs(additional_bik_files, ".bik", additional_bik_files, ".bik_atlas");
 
 	// Scan for SJSON overlay files (plugins_data/*/<SJSON_DATA_DIR_NAME>/)
-	sjson_overlay::scan_all_plugin_content_directories(g_file_manager.get_project_folder("plugins_data").get_path());
+	if (big::dev_mode::enabled())
+	{
+		big::dev_mode::scan_sjson_overlays(g_file_manager.get_project_folder("plugins_data").get_path());
+	}
+	else
+	{
+		sjson_overlay::scan_all_plugin_content_directories(g_file_manager.get_project_folder("plugins_data").get_path());
+	}
 
-	const auto res = lovely_init((const char *)g_file_manager.get_project_folder("plugins").get_path().u8string().c_str());
-	LOG(INFO) << "lovely_init returned " << (int32_t)res;
+	// Dev mode: also gives lovely-lib the lovely folders of local mods, and skips the installed
+	// mods that they replace. With dev mode off, the same as lovely_init(plugins).
+	big::dev_mode::init_lovely_table();
 
 #ifdef FINAL
 	LOG(INFO) << "This is a final build";

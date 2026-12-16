@@ -3,6 +3,10 @@
 ###############################################################################
 * text=auto
 
+# Patch files for FetchContent dependencies (cmake_scripts/patches) must keep LF,
+# the line ending of the patched sources, or git apply fails.
+*.patch text eol=lf
+
 ###############################################################################
 # Set default behavior for command prompt diff.
 #
