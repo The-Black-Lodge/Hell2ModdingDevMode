@@ -65,11 +65,14 @@ jobs:
           cd ..
 
       - name: Build 64bit release DLL
-        shell: bash
+        # Not bash: in Git Bash, /usr/bin/link comes before the MSVC link.exe, and cargo
+        # (lovely-lib, built by corrosion) then calls the wrong linker.
+        shell: pwsh
         run: |
           cmake --build ./build --config RelWithDebInfo --target Hell2Modding --
-          mv ./build/d3d12_.dll ./build/d3d12.dll
-          mv ./build/d3d12_.pdb ./build/d3d12.pdb
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item ./build/d3d12_.dll ./build/d3d12.dll
+          Move-Item ./build/d3d12_.pdb ./build/d3d12.pdb
 
       - name: Upload Artifact
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
