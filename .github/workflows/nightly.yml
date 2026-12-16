@@ -3,6 +3,9 @@ name: Nightly Build
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   # ilammy/msvc-dev-cmd has no Node 24 release yet.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -90,6 +93,8 @@ jobs:
 
   create_release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # delete and create the nightly release and tag
     name: Create Release
     needs: build_nightly
     steps:
