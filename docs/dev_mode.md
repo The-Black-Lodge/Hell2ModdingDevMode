@@ -50,7 +50,7 @@ The loader chooses the data folder of each local mod one time, when the game sta
 2. No installed mod has the same mod ID: the mod uses `plugins_data/<mod ID>`, the same as an installed mod.
 3. The local mod replaces an installed mod: the mod uses `ReturnOfModding/dev_data/<mod ID>`. At the first start, the loader copies the data of the installed mod into it. After that, the loader never changes it, so your local mod keeps its own state and the installed data stays as it was. To start again from the installed data, delete the `dev_data/<mod ID>` folder.
 
-`_PLUGIN.plugins_data_mod_folder_path` and `_PLUGIN.sjson_data_path` give the chosen folder. The startup scans (packages, maps, movies, voice banks, SJSON files) read it too. After you add or rename one of these files, start the game again.
+`_PLUGIN.plugins_data_mod_folder_path` and `_PLUGIN.sjson_data_path` give the chosen folder. A path that a mod builds from `rom.paths.plugins_data()` and its mod ID goes to the same folder: the loader changes each path in `plugins_data/<mod ID>` that a mod gives to a file function. `rom.paths.plugins_data()` itself still gives the shared folder. The startup scans (packages, maps, movies, voice banks, SJSON files) read it too. After you add or rename one of these files, start the game again.
 
 The log line `Dev mode: data folder of the local mod ...` tells which folder each mod uses.
 
@@ -67,7 +67,26 @@ When you save a lovely file of a local mod (`lovely.toml`, `.lovelyignore`, or a
 
 Each rebuild clears the `ReturnOfModding/lovely_dump` folder, so the dump shows the patches of the current patch table. `lovely.log` tells which patch files loaded and which installed mod folders were skipped.
 
-## Not supported yet
+## Write warning
 
-- **Hand-built data paths.** A mod that builds its data path from `rom.paths.plugins_data()` instead of `_PLUGIN.plugins_data_mod_folder_path` still gets `plugins_data/<mod ID>`.
-- **Write warning.** The loader does not warn when a mod writes into a project folder.
+A mod can write into a project folder, for example when its data folder is a folder in your project. The loader permits the write. The first write into each project folder in a game session logs the warning `Dev mode: <function> writes into the project folder of the local mod ...`. Later writes into the same project folder go to the debug log.
+
+## File functions
+
+The data path redirect and the write warning apply to these functions:
+
+| Function | Redirect | Write check |
+|---|---|---|
+| `io.open` | yes | if the mode has `w`, `a`, or `+` |
+| `io.lines`, `io.input`, `loadfile`, `dofile` | yes | no |
+| `io.output` | yes | yes |
+| `os.remove`, `os.rename` | yes | yes |
+| `rom.path.exists`, `get_files`, `get_directories`, `add_file_watcher` | yes | no |
+| `rom.path.create_directory` | yes | yes |
+| `rom.path.copy_file` | yes | the target |
+| `rom.toml.decodeFromFile` | yes | no |
+| `rom.toml.encodeToFile` | yes | yes |
+| `rom.gpk.decompress_file`, `decompress_folder` | yes | the output folder |
+| `rom.config.config_file:new` | yes | yes |
+
+The redirect and the check use the path text only. They do not read the disk, so a path through a link is not changed or checked. `require` and the functions that only change path text (`rom.path.combine`, `get_parent`, `filename`, `stem`) are not changed.

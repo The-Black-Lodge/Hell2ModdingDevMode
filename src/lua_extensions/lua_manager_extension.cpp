@@ -14,6 +14,7 @@
 #include "bindings/paths_ext.hpp"
 #include "bindings/tolk/tolk.hpp"
 #include "lua_module_ext.hpp"
+#include "dev_mode/file_guard.hpp"
 #include <hooks/hooking.hpp>
 #include <hades2/pdb_symbol_map.hpp>
 
@@ -45,6 +46,11 @@ namespace big::lua_manager_extension
 	{
 		init_lua_state(state, lua_ext);
 		init_lua_api(state, lua_ext);
+
+		// Dev mode: data path redirect and project write check. After all rom tables are bound.
+		lua_ext.push(state.lua_state());
+		big::dev_mode::install_lua_file_guards(state.lua_state(), -1);
+		lua_pop(state.lua_state(), 1);
 	}
 
 	static int open_debug_lib(lua_State* L)
