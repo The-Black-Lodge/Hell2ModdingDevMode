@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bindings/hades/inputs.hpp"
+#include "dev_mode/local_mods.hpp"
 #include "sjson_overlay.hpp"
 #include "lua/lua_module.hpp"
 
@@ -57,7 +58,19 @@ namespace big
 			sol::table ns = m_env["_PLUGIN"];
 			if (ns.valid())
 			{
-				auto sjson_data_path = g_file_manager.get_project_folder("plugins_data").get_path() / m_info.m_guid / sjson_overlay::SJSON_DATA_DIR_NAME;
+				// Dev mode: a local mod can have its own data folder (dev_mode/dev_data.hpp).
+				auto data_folder = dev_mode::data_folder_for(m_info.m_guid);
+				if (!data_folder.empty())
+				{
+					// Overrides rom's value (lua_module.cpp), which is always plugins_data/<guid>.
+					ns["plugins_data_mod_folder_path"] = dev_mode::u8(data_folder);
+				}
+				else
+				{
+					data_folder = g_file_manager.get_project_folder("plugins_data").get_path() / m_info.m_guid;
+				}
+
+				auto sjson_data_path = data_folder / sjson_overlay::SJSON_DATA_DIR_NAME;
 				auto sjson_data_path_string = std::string(reinterpret_cast<const char*>(sjson_data_path.u8string().c_str()));
 				
 				// Lua API: Field

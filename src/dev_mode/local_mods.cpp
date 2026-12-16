@@ -1,6 +1,9 @@
 #include "dev_mode/local_mods.hpp"
 
+#include "dev_mode/dev_data.hpp"
+
 #include <config/config.hpp>
+#include <file_manager/file_manager.hpp>
 #include <lua/lua_manager.hpp>
 #include <threads/util.hpp>
 #include <toml.hpp>
@@ -23,7 +26,7 @@ namespace big::dev_mode
 		return std::string(reinterpret_cast<const char*>(s.c_str()), s.size());
 	}
 
-	static fs::path path_from_u8(const std::string& text)
+	fs::path path_from_u8(const std::string& text)
 	{
 		return fs::path(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
 	}
@@ -154,19 +157,19 @@ namespace big::dev_mode
 		return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 	}
 
-	static bool is_real_dir(const fs::path& path)
+	bool is_real_dir(const fs::path& path)
 	{
 		std::error_code ec;
 		return fs::is_directory(path, ec) && !is_link(path);
 	}
 
-	static bool is_real_file(const fs::path& path)
+	bool is_real_file(const fs::path& path)
 	{
 		std::error_code ec;
 		return fs::is_regular_file(path, ec) && !is_link(path);
 	}
 
-	static bool iequals_ascii(std::string_view a, std::string_view b)
+	bool iequals_ascii(std::string_view a, std::string_view b)
 	{
 		if (a.size() != b.size())
 		{
@@ -652,6 +655,17 @@ namespace big::dev_mode
 
 		g_session_local_mods = scan(includes, excludes);
 		LOG(INFO) << "Dev mode: found " << g_session_local_mods.size() << " local mod(s).";
+
+		// Data folders: decide one time, before the plugins_data scans and before the Lua state starts.
+		// A Lua state reload uses the same result.
+		const auto plugins_folder      = g_file_manager.get_project_folder("plugins").get_path();
+		const auto plugins_data_folder = g_file_manager.get_project_folder("plugins_data").get_path();
+		const auto dev_data_root       = g_file_manager.get_base_dir() / "dev_data";
+		for (auto& mod : g_session_local_mods)
+		{
+			mod.data_folder = choose_data_folder(mod, plugins_folder, plugins_data_folder, dev_data_root);
+		}
+		warn_stale_dev_data(dev_data_root, g_session_local_mods);
 	}
 
 	bool enabled()
@@ -664,13 +678,42 @@ namespace big::dev_mode
 		return g_session_local_mods;
 	}
 
+	fs::path data_folder_for(const std::string& guid)
+	{
+		const auto mod = find_local_mod(guid);
+		return mod ? mod->data_folder : fs::path{};
+	}
+
+	std::vector<fs::path> local_data_folders()
+	{
+		std::vector<fs::path> folders;
+		for (const auto& mod : g_session_local_mods)
+		{
+			if (!mod.data_folder.empty())
+			{
+				folders.push_back(mod.data_folder);
+			}
+		}
+		return folders;
+	}
+
+	bool skip_installed_data_folder(const fs::path& folder)
+	{
+		const auto name = u8(folder.filename());
+		return std::ranges::any_of(g_session_local_mods,
+		                           [&](const local_mod& mod)
+		                           {
+			                           return !mod.data_folder.empty() && iequals_ascii(mod.guid, name);
+		                           });
+	}
+
 	static bool has_lovely_files(const fs::path& dir)
 	{
 		return is_real_file(dir / "lovely.toml") || is_real_dir(dir / "lovely");
 	}
 
 	// The installed mod folder directly under plugins/ for a mod ID (ASCII case-insensitive).
-	static std::optional<fs::path> installed_mod_folder(const fs::path& plugins_folder, const std::string& guid)
+	std::optional<fs::path> installed_mod_folder(const fs::path& plugins_folder, const std::string& guid)
 	{
 		std::error_code ec;
 		for (fs::directory_iterator it(plugins_folder, ec), end; !ec && it != end; it.increment(ec))
@@ -711,10 +754,6 @@ namespace big::dev_mode
 				LOG(WARNING) << "Dev mode: the installed mod " << r.guid
 				             << " has lovely patches. They still apply, because dev mode does not support lovely patches yet.";
 			}
-
-			// Not supported yet: separate data folders. The local mod uses the data of the installed mod.
-			LOG(WARNING) << "Dev mode: the local mod " << r.guid << " uses the data folder of the installed mod (plugins_data/"
-			             << r.guid << ").";
 		}
 
 		for (const auto& mod : g_session_local_mods)
@@ -725,12 +764,6 @@ namespace big::dev_mode
 			{
 				LOG(WARNING) << "Dev mode: the lovely patches of the local mod " << mod.guid
 				             << " do not apply, because dev mode does not support lovely patches yet.";
-			}
-
-			if (!mod.data_dir.empty())
-			{
-				LOG(WARNING) << "Dev mode: the ./plugins_data entry of the local mod " << mod.guid << " is not used yet. The mod uses plugins_data/"
-				             << mod.guid << ".";
 			}
 		}
 	}
