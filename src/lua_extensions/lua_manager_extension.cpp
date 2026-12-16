@@ -75,6 +75,20 @@ namespace big::lua_manager_extension
 			return false;
 		}
 
+		// Dev mode: a local mod loads from its project folder, so its source path has no
+		// plugins folder. Find it by its scripts folder instead.
+		if (const auto local_guid = big::dev_mode::local_mod_guid_for_source(source); !local_guid.empty())
+		{
+			for (const auto& allowed : allowlisted_mods)
+			{
+				if (local_guid == allowed)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
 		// Source paths look like: @.../plugins/AuthorName-ModName/file.lua
 		const char* plugins_pos = strstr(source, "plugins\\");
 		if (!plugins_pos)

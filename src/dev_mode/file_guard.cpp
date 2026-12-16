@@ -170,6 +170,7 @@ namespace big::dev_mode
 	// Written one time in init_file_guards(), before the Lua state starts; read only after that.
 	static std::vector<path_redirect> g_redirects;
 	static std::vector<project_folder> g_projects;
+	static std::vector<project_folder> g_script_dirs;
 	static std::unique_ptr<std::atomic<bool>[]> g_redirect_logged;
 
 	// Project roots (compare keys) with a logged write warning. A Lua state reload keeps it.
@@ -180,6 +181,7 @@ namespace big::dev_mode
 	{
 		g_redirects.clear();
 		g_projects.clear();
+		g_script_dirs.clear();
 		if (!enabled())
 		{
 			return;
@@ -189,6 +191,7 @@ namespace big::dev_mode
 		for (const auto& mod : session_local_mods())
 		{
 			g_projects.push_back({mod.root, mod.guid});
+			g_script_dirs.push_back({mod.scripts_dir, mod.guid});
 
 			if (!mod.data_folder.empty())
 			{
@@ -215,6 +218,16 @@ namespace big::dev_mode
 			return *redirected;
 		}
 		return utf8_path;
+	}
+
+	std::string local_mod_guid_for_source(const char* source)
+	{
+		if (!source || source[0] != '@' || g_script_dirs.empty())
+		{
+			return {};
+		}
+		const auto dir = project_with(g_script_dirs, std::string(source + 1));
+		return dir ? dir->guid : std::string{};
 	}
 
 	void check_project_write(const char* operation, const std::string& utf8_path)

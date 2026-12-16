@@ -62,6 +62,10 @@ namespace big::dev_mode
 	// Log the write warning if utf8_path (after the redirect) is in a project folder.
 	void check_project_write(const char* operation, const std::string& utf8_path);
 
+	// The mod ID of the local mod whose scripts folder holds the Lua chunk source
+	// ("@<path>"), or an empty string. Lexical, the same as the redirect.
+	std::string local_mod_guid_for_source(const char* source);
+
 	// Wrap the Lua file functions (io, os, loadfile, dofile, and the rom path functions) so
 	// that their path arguments go through the redirect and the write check. Call after all
 	// rom tables are bound. Does nothing when dev mode has no redirects and no projects.
