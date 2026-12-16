@@ -1,6 +1,7 @@
 #include "dev_mode/local_mods.hpp"
 
 #include "dev_mode/dev_data.hpp"
+#include "dev_mode/lovely.hpp"
 
 #include <config/config.hpp>
 #include <file_manager/file_manager.hpp>
@@ -545,6 +546,13 @@ namespace big::dev_mode
 		g_status.last_reload_time = time;
 	}
 
+	void record_rebuild()
+	{
+		const auto time = local_time_text();
+		std::scoped_lock lock(g_status_mutex);
+		g_status.last_rebuild_time = time;
+	}
+
 	// An empty text removes the problem.
 	static void record_problem(const std::string& guid, const std::string& text)
 	{
@@ -707,11 +715,6 @@ namespace big::dev_mode
 		                           });
 	}
 
-	static bool has_lovely_files(const fs::path& dir)
-	{
-		return is_real_file(dir / "lovely.toml") || is_real_dir(dir / "lovely");
-	}
-
 	// The installed mod folder directly under plugins/ for a mod ID (ASCII case-insensitive).
 	std::optional<fs::path> installed_mod_folder(const fs::path& plugins_folder, const std::string& guid)
 	{
@@ -726,7 +729,7 @@ namespace big::dev_mode
 		return {};
 	}
 
-	void load_local_mods(std::map<std::string, module_info>& module_map, const fs::path& plugins_folder)
+	void load_local_mods(std::map<std::string, module_info>& module_map, const fs::path& /*plugins_folder*/)
 	{
 		if (!g_enabled)
 		{
@@ -745,26 +748,12 @@ namespace big::dev_mode
 		for (const auto& r : replaced)
 		{
 			LOG(WARNING) << "Dev mode: the local mod replaces the installed mod " << r.guid << " (installed version "
-			             << r.installed_version << "). The installed mod does not load.";
-
-			// Not supported yet: lovely-lib reads every folder under plugins/, so the
-			// patches of a replaced installed mod still apply.
-			if (const auto folder = installed_mod_folder(plugins_folder, r.guid); folder && has_lovely_files(*folder))
-			{
-				LOG(WARNING) << "Dev mode: the installed mod " << r.guid
-				             << " has lovely patches. They still apply, because dev mode does not support lovely patches yet.";
-			}
+			             << r.installed_version << "). The installed mod does not load, and lovely-lib skips its patches.";
 		}
 
 		for (const auto& mod : g_session_local_mods)
 		{
 			LOG(INFO) << "Dev mode: loading the local mod " << mod.info.m_guid_with_version << " from " << u8(mod.root);
-
-			if (!mod.lovely_dirs.empty())
-			{
-				LOG(WARNING) << "Dev mode: the lovely patches of the local mod " << mod.guid
-				             << " do not apply, because dev mode does not support lovely patches yet.";
-			}
 		}
 	}
 
@@ -772,20 +761,77 @@ namespace big::dev_mode
 	// Watcher
 	// ---------------------------------------------------------------------
 
-	using snapshot_t = std::map<fs::path, fs::file_time_type>;
+	enum class file_kind
+	{
+		lua,
+		lovely,
+	};
+
+	struct watched_file
+	{
+		fs::file_time_type time;
+		file_kind kind;
+
+		bool operator==(const watched_file&) const = default;
+	};
+
+	using snapshot_t = std::map<fs::path, watched_file>;
 
 	static bool is_lua_file(const fs::path& path)
 	{
 		return iequals_ascii(u8(path.extension()), ".lua");
 	}
 
-	// All real .lua files below `dir`, with their last write time. Skips links.
-	// Returns an error text if a folder cannot be read.
-	static std::optional<std::string> take_snapshot(const fs::path& dir, snapshot_t& out)
+	// lovely.toml, .lovelyignore, or *.toml in a folder named lovely.
+	static bool is_lovely_file(const fs::path& path)
+	{
+		const auto name = u8(path.filename());
+		if (iequals_ascii(name, "lovely.toml") || iequals_ascii(name, ".lovelyignore"))
+		{
+			return true;
+		}
+		return iequals_ascii(u8(path.extension()), ".toml") && iequals_ascii(u8(path.parent_path().filename()), "lovely");
+	}
+
+	static std::optional<std::string> add_file(const fs::directory_entry& entry, snapshot_t& out)
+	{
+		const auto& path = entry.path();
+		std::optional<file_kind> kind;
+		if (is_lua_file(path))
+		{
+			kind = file_kind::lua;
+		}
+		else if (is_lovely_file(path))
+		{
+			kind = file_kind::lovely;
+		}
+		if (!kind)
+		{
+			return {};
+		}
+
+		std::error_code ec;
+		const auto time = entry.last_write_time(ec);
+		if (ec)
+		{
+			return "cannot read " + u8(path) + ": " + ec.message();
+		}
+		out[path] = {time, *kind};
+		return {};
+	}
+
+	// All real .lua and lovely files below `dir`, with their last write time. Skips links.
+	// Returns an error text if a folder cannot be read. If `required` is false, a missing
+	// folder (or a link) counts as empty, not as a problem.
+	static std::optional<std::string> take_snapshot(const fs::path& dir, snapshot_t& out, bool required = true)
 	{
 		if (!is_real_dir(dir))
 		{
-			return "the scripts folder " + u8(dir) + " is missing, is a link, or cannot be read";
+			if (!required)
+			{
+				return {};
+			}
+			return "the folder " + u8(dir) + " is missing, is a link, or cannot be read";
 		}
 
 		std::error_code ec;
@@ -807,14 +853,12 @@ namespace big::dev_mode
 						return error;
 					}
 				}
-				else if (it->is_regular_file(ec) && is_lua_file(path))
+				else if (it->is_regular_file(ec))
 				{
-					const auto time = it->last_write_time(ec);
-					if (ec)
+					if (auto error = add_file(*it, out))
 					{
-						return "cannot read " + u8(path) + ": " + ec.message();
+						return error;
 					}
-					out[path] = time;
 				}
 			}
 
@@ -828,6 +872,77 @@ namespace big::dev_mode
 		return {};
 	}
 
+	struct watch_target
+	{
+		std::string guid;
+		fs::path scripts_dir;
+		std::vector<fs::path> lovely_extra_files; // lovely.toml and .lovelyignore of lovely folders outside the scripts folder
+		std::vector<fs::path> lovely_extra_dirs;  // lovely/ folders outside the scripts folder
+		snapshot_t last_good;
+		bool has_problem = false;
+	};
+
+	static std::optional<std::string> snapshot_target(const watch_target& target, snapshot_t& out)
+	{
+		if (auto error = take_snapshot(target.scripts_dir, out))
+		{
+			return error;
+		}
+
+		for (const auto& dir : target.lovely_extra_dirs)
+		{
+			if (auto error = take_snapshot(dir, out, false))
+			{
+				return error;
+			}
+		}
+
+		for (const auto& file : target.lovely_extra_files)
+		{
+			if (is_real_file(file))
+			{
+				std::error_code ec;
+				const fs::directory_entry entry(file, ec);
+				if (!ec)
+				{
+					if (auto error = add_file(entry, out))
+					{
+						return error;
+					}
+				}
+			}
+		}
+
+		return {};
+	}
+
+	// Which kinds of files are new, removed, or have a new write time.
+	static std::pair<bool, bool> changed_kinds(const snapshot_t& before, const snapshot_t& after)
+	{
+		bool lua = false, lovely = false;
+		auto mark = [&](file_kind kind)
+		{
+			(kind == file_kind::lua ? lua : lovely) = true;
+		};
+
+		for (const auto& [path, file] : after)
+		{
+			const auto it = before.find(path);
+			if (it == before.end() || it->second != file)
+			{
+				mark(file.kind);
+			}
+		}
+		for (const auto& [path, file] : before)
+		{
+			if (!after.contains(path))
+			{
+				mark(file.kind);
+			}
+		}
+		return {lua, lovely};
+	}
+
 	static std::atomic<uint64_t> g_watcher_generation{0};
 
 	void start_watcher(on_lua_change_t on_lua_change)
@@ -839,19 +954,24 @@ namespace big::dev_mode
 			return;
 		}
 
-		struct watch_target
-		{
-			std::string guid;
-			fs::path scripts_dir;
-			snapshot_t last_good;
-			bool has_problem = false;
-		};
-
 		std::vector<watch_target> targets;
 		for (const auto& mod : g_session_local_mods)
 		{
 			watch_target target{.guid = mod.guid, .scripts_dir = mod.scripts_dir};
-			if (auto error = take_snapshot(target.scripts_dir, target.last_good))
+
+			// Lovely folders in the scripts folder are already in the scripts walk.
+			const auto scripts = comparable(mod.scripts_dir);
+			for (const auto& dir : mod.lovely_dirs)
+			{
+				if (!is_same_or_below(comparable(dir), scripts))
+				{
+					target.lovely_extra_dirs.push_back(dir / "lovely");
+					target.lovely_extra_files.push_back(dir / "lovely.toml");
+					target.lovely_extra_files.push_back(dir / ".lovelyignore");
+				}
+			}
+
+			if (auto error = snapshot_target(target, target.last_good))
 			{
 				LOG(WARNING) << "Dev mode: watch problem for the local mod " << target.guid << ": " << *error;
 				target.has_problem = true;
@@ -864,7 +984,7 @@ namespace big::dev_mode
 			targets.push_back(std::move(target));
 		}
 
-		LOG(INFO) << "Dev mode: watching " << targets.size() << " local mod(s) for .lua changes.";
+		LOG(INFO) << "Dev mode: watching " << targets.size() << " local mod(s) for .lua and lovely changes.";
 
 		std::thread(
 		    [generation, targets = std::move(targets), on_lua_change = std::move(on_lua_change)]() mutable
@@ -884,7 +1004,7 @@ namespace big::dev_mode
 				    for (auto& target : targets)
 				    {
 					    snapshot_t now;
-					    if (auto error = take_snapshot(target.scripts_dir, now))
+					    if (auto error = snapshot_target(target, now))
 					    {
 						    // Keep the last good snapshot, so no change is lost when the folder comes back.
 						    if (!target.has_problem)
@@ -898,14 +1018,24 @@ namespace big::dev_mode
 
 					    if (target.has_problem)
 					    {
-						    LOG(INFO) << "Dev mode: the scripts folder of the local mod " << target.guid << " can be read again.";
+						    LOG(INFO) << "Dev mode: the folders of the local mod " << target.guid << " can be read again.";
 						    target.has_problem = false;
 						    record_problem(target.guid, "");
 					    }
 
-					    if (now != target.last_good)
+					    const auto [lua_changed, lovely_changed] = changed_kinds(target.last_good, now);
+					    target.last_good                         = std::move(now);
+
+					    if (lovely_changed)
 					    {
-						    target.last_good = std::move(now);
+						    // The game thread rebuilds the table; the watcher never touches it.
+						    LOG(INFO) << "Dev mode: the lovely patch files of the local mod " << target.guid
+						              << " changed; asking for a patch table rebuild.";
+						    request_lovely_rebuild();
+					    }
+
+					    if (lua_changed)
+					    {
 						    LOG(INFO) << "Dev mode: the .lua files of the local mod " << target.guid << " changed; reloading it.";
 						    record_reload(target.guid);
 						    on_lua_change(target.guid);

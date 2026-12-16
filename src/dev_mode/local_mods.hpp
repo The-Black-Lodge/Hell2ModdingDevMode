@@ -143,10 +143,14 @@ namespace big::dev_mode
 	{
 		std::string last_reload_guid;
 		std::string last_reload_time; // HH:MM:SS local time, empty if none
+		std::string last_rebuild_time; // lovely patch table rebuild, HH:MM:SS, empty if none
 		std::map<std::string, std::string> watch_problems; // mod ID -> problem text
 	};
 
 	status status_snapshot();
+
+	// Called on the game thread after a lovely patch table rebuild.
+	void record_rebuild();
 
 	// Called on the watcher thread with the mod ID of a local mod whose .lua files changed.
 	using on_lua_change_t = std::function<void(const std::string& guid)>;

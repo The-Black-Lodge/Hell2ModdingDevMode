@@ -54,8 +54,20 @@ The loader chooses the data folder of each local mod one time, when the game sta
 
 The log line `Dev mode: data folder of the local mod ...` tells which folder each mod uses.
 
+## Lovely patches
+
+The loader finds the lovely patches of a local mod in these places:
+
+- `lovely.toml` or a `lovely/` folder in the scripts folder.
+- The source folder of a `[[build.copy]]` entry with target `./lovely`. The source folder must have the name `lovely`.
+
+The patches of local mods apply after the patches of installed mods with the same priority. If a local mod replaces an installed mod, the patches of the installed mod do not apply.
+
+When you save a lovely file of a local mod (`lovely.toml`, `.lovelyignore`, or a `.toml` file in a `lovely/` folder), the loader rebuilds the patch table. Game scripts that load after the rebuild get the new patches. A script that is already loaded keeps the old patches until it loads again, for example when you load a save. The DEV MODE menu shows the time of the last rebuild.
+
+Each rebuild clears the `ReturnOfModding/lovely_dump` folder, so the dump shows the patches of the current patch table. `lovely.log` tells which patch files loaded and which installed mod folders were skipped.
+
 ## Not supported yet
 
-- **Lovely patches.** The lovely patches of a local mod do not apply. If a local mod replaces an installed mod, the lovely patches of the installed mod still apply.
 - **Hand-built data paths.** A mod that builds its data path from `rom.paths.plugins_data()` instead of `_PLUGIN.plugins_data_mod_folder_path` still gets `plugins_data/<mod ID>`.
 - **Write warning.** The loader does not warn when a mod writes into a project folder.
